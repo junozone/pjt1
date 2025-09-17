@@ -1,0 +1,306 @@
+{% extends "base.html" %}
+
+{% block title %}担当者管理 - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">担当者管理</h2>
+        <button id="addMemberBtn" class="btn btn-primary">👤 新規担当者追加</button>
+    </div>
+
+    <!-- 担当者一覧 -->
+    <div id="membersList">
+        <!-- 担当者一覧がここに表示されます -->
+    </div>
+</div>
+
+<!-- 担当者追加・編集モーダル -->
+<div id="memberModal" class="modal hidden">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="modalTitle">新規担当者追加</h3>
+            <button class="modal-close">&times;</button>
+        </div>
+        <div class="modal-body">
+            <form id="memberForm" class="form">
+                <input type="hidden" id="memberId" name="member_id">
+
+                <div class="form-group">
+                    <label class="form-label" for="memberName">担当者名 *</label>
+                    <input type="text" id="memberName" name="member_name" class="form-input" required>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="jobType">職種</label>
+                    <select id="jobType" name="job_type" class="form-select">
+                        <option value="">選択してください</option>
+                        <option value="ディレクター">ディレクター</option>
+                        <option value="エンジニア">エンジニア</option>
+                        <option value="デザイナー">デザイナー</option>
+                        <option value="コンサルタント">コンサルタント</option>
+                        <option value="アナリスト">アナリスト</option>
+                        <option value="その他">その他</option>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="unitPrice">単価（円/時） *</label>
+                    <input type="number" id="unitPrice" name="unit_price" class="form-input" step="0.01" required>
+                </div>
+            </form>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeMemberModal()">キャンセル</button>
+            <button type="submit" form="memberForm" class="btn btn-primary" id="saveMemberBtn">保存</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class MembersManager {
+    constructor() {
+        this.members = [];
+        this.editingMember = null;
+        this.init();
+    }
+
+    async init() {
+        await this.loadMembers();
+        this.setupEventListeners();
+    }
+
+    async loadMembers() {
+        try {
+            showLoading(true);
+            const result = await projectManager.get('/members');
+
+            if (result.success) {
+                this.members = result.data;
+                this.renderMembersList();
+            }
+        } catch (error) {
+            console.error('Members loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    renderMembersList() {
+        const container = document.getElementById('membersList');
+
+        if (this.members.length === 0) {
+            container.innerHTML = '<p class="text-center">担当者がいません</p>';
+            return;
+        }
+
+        const table = projectManager.createTable(
+            this.members,
+            [
+                { key: 'member_name', label: '担当者名' },
+                { key: 'job_type', label: '職種' },
+                { key: 'unit_price', label: '単価', format: (value) => `¥${formatNumber(value)}/時` },
+                { key: 'created_at', label: '登録日', format: formatDate }
+            ],
+            [
+                {
+                    label: '編集',
+                    type: 'warning',
+                    handler: (member) => this.editMember(member)
+                },
+                {
+                    label: '削除',
+                    type: 'danger',
+                    class: 'delete-btn',
+                    handler: (member) => this.deleteMember(member.member_id)
+                }
+            ]
+        );
+
+        container.innerHTML = '';
+        container.appendChild(table);
+    }
+
+    setupEventListeners() {
+        document.getElementById('addMemberBtn').addEventListener('click', () => {
+            this.openMemberModal();
+        });
+
+        document.getElementById('memberForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.saveMember();
+        });
+
+        // モーダル閉じるボタン
+        document.querySelector('.modal-close').addEventListener('click', () => {
+            this.closeMemberModal();
+        });
+
+        // モーダル外クリックで閉じる
+        document.getElementById('memberModal').addEventListener('click', (e) => {
+            if (e.target.id === 'memberModal') {
+                this.closeMemberModal();
+            }
+        });
+    }
+
+    openMemberModal(member = null) {
+        this.editingMember = member;
+        const modal = document.getElementById('memberModal');
+        const form = document.getElementById('memberForm');
+
+        if (member) {
+            document.getElementById('modalTitle').textContent = '担当者編集';
+            document.getElementById('saveMemberBtn').textContent = '更新';
+            this.fillForm(member);
+        } else {
+            document.getElementById('modalTitle').textContent = '新規担当者追加';
+            document.getElementById('saveMemberBtn').textContent = '追加';
+            form.reset();
+            document.getElementById('memberId').value = '';
+        }
+
+        modal.classList.remove('hidden');
+    }
+
+    closeMemberModal() {
+        document.getElementById('memberModal').classList.add('hidden');
+        this.editingMember = null;
+    }
+
+    fillForm(member) {
+        document.getElementById('memberId').value = member.member_id;
+        document.getElementById('memberName').value = member.member_name;
+        document.getElementById('jobType').value = member.job_type || '';
+        document.getElementById('unitPrice').value = member.unit_price;
+    }
+
+    async saveMember() {
+        try {
+            const formData = new FormData(document.getElementById('memberForm'));
+            const data = Object.fromEntries(formData.entries());
+
+            // 空文字列をnullに変換
+            Object.keys(data).forEach(key => {
+                if (data[key] === '') {
+                    data[key] = null;
+                }
+            });
+
+            let result;
+            if (this.editingMember) {
+                result = await projectManager.put(`/members/${this.editingMember.member_id}`, data);
+            } else {
+                result = await projectManager.post('/members', data);
+            }
+
+            if (result.success) {
+                showAlert(this.editingMember ? '担当者を更新しました' : '担当者を追加しました', 'success');
+                this.closeMemberModal();
+                await this.loadMembers();
+            }
+        } catch (error) {
+            console.error('Member save failed:', error);
+        }
+    }
+
+    editMember(member) {
+        this.openMemberModal(member);
+    }
+
+    async deleteMember(memberId) {
+        if (!confirm('この担当者を削除しますか？\n関連するアサインや実績データも削除されます。')) {
+            return;
+        }
+
+        try {
+            const result = await projectManager.delete(`/members/${memberId}`);
+
+            if (result.success) {
+                showAlert('担当者を削除しました', 'success');
+                await this.loadMembers();
+            }
+        } catch (error) {
+            console.error('Member deletion failed:', error);
+        }
+    }
+}
+
+// モーダル操作のグローバル関数
+function closeMemberModal() {
+    document.getElementById('memberModal').classList.add('hidden');
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    window.loadData = () => {}; // 共通関数用のスタブ
+    new MembersManager();
+});
+</script>
+
+<style>
+/* プロジェクト管理画面と同じモーダルスタイルを継承 */
+.modal {
+    display: block;
+    position: fixed;
+    z-index: 1000;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0,0,0,0.5);
+}
+
+.modal.hidden {
+    display: none;
+}
+
+.modal-content {
+    background-color: white;
+    margin: 10% auto;
+    padding: 0;
+    border-radius: 8px;
+    width: 80%;
+    max-width: 500px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    padding: 20px;
+    border-bottom: 1px solid #ddd;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.modal-header h3 {
+    margin: 0;
+    color: #2c3e50;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #999;
+}
+
+.modal-close:hover {
+    color: #333;
+}
+
+.modal-body {
+    padding: 20px;
+}
+
+.modal-footer {
+    padding: 20px;
+    border-top: 1px solid #ddd;
+    text-align: right;
+}
+</style>
+{% endblock %}

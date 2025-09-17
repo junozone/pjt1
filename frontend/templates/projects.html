@@ -1,0 +1,368 @@
+{% extends "base.html" %}
+
+{% block title %}案件管理 - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">案件管理</h2>
+        <button id="addProjectBtn" class="btn btn-primary">➕ 新規案件追加</button>
+    </div>
+
+    <!-- 案件一覧 -->
+    <div id="projectsList">
+        <!-- プロジェクト一覧がここに表示されます -->
+    </div>
+</div>
+
+<!-- 案件追加・編集モーダル -->
+<div id="projectModal" class="modal hidden">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="modalTitle">新規案件追加</h3>
+            <button class="modal-close">&times;</button>
+        </div>
+        <div class="modal-body">
+            <form id="projectForm" class="form">
+                <input type="hidden" id="projectId" name="project_id">
+
+                <div class="row">
+                    <div class="col-12">
+                        <div class="form-group">
+                            <label class="form-label" for="projectName">案件名 *</label>
+                            <input type="text" id="projectName" name="project_name" class="form-input" required>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="startDate">開始日 *</label>
+                            <input type="date" id="startDate" name="start_date" class="form-input" required>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="endDate">終了予定日</label>
+                            <input type="date" id="endDate" name="end_date" class="form-input">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="budgetAmount">予算額</label>
+                            <input type="number" id="budgetAmount" name="budget_amount" class="form-input" step="0.01">
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="progressRate">進捗率 (%)</label>
+                            <input type="number" id="progressRate" name="progress_rate" class="form-input" min="0" max="100" step="0.01">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="responsiblePerson">責任者</label>
+                            <input type="text" id="responsiblePerson" name="responsible_person" class="form-input">
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="relatedPersons">関係者</label>
+                            <input type="text" id="relatedPersons" name="related_persons" class="form-input">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="accountingType">計上区分</label>
+                            <select id="accountingType" name="accounting_type" class="form-select">
+                                <option value="expense">費用計上</option>
+                                <option value="software">ソフトウェア計上</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="form-group">
+                            <label class="form-label" for="costCategory">費用分類</label>
+                            <select id="costCategory" name="cost_category" class="form-select">
+                                <option value="cost">原価</option>
+                                <option value="sales">販管費</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </form>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeProjectModal()">キャンセル</button>
+            <button type="submit" form="projectForm" class="btn btn-primary" id="saveProjectBtn">保存</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class ProjectsManager {
+    constructor() {
+        this.projects = [];
+        this.editingProject = null;
+        this.init();
+    }
+
+    async init() {
+        await this.loadProjects();
+        this.setupEventListeners();
+    }
+
+    async loadProjects() {
+        try {
+            showLoading(true);
+            const result = await projectManager.get('/projects');
+
+            if (result.success) {
+                this.projects = result.data;
+                this.renderProjectsList();
+            }
+        } catch (error) {
+            console.error('Projects loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    renderProjectsList() {
+        const container = document.getElementById('projectsList');
+
+        if (this.projects.length === 0) {
+            container.innerHTML = '<p class="text-center">案件がありません</p>';
+            return;
+        }
+
+        const table = projectManager.createTable(
+            this.projects,
+            [
+                { key: 'project_name', label: '案件名' },
+                { key: 'start_date', label: '開始日', format: formatDate },
+                { key: 'end_date', label: '終了予定日', format: formatDate },
+                { key: 'budget_amount', label: '予算額', format: formatCurrency },
+                { key: 'actual_amount', label: '実績額', format: formatCurrency },
+                { key: 'progress_rate', label: '進捗率', format: (value) => `${formatNumber(value)}%` },
+                { key: 'responsible_person', label: '責任者' },
+                { key: 'accounting_type', label: '計上区分', format: (value) => value === 'software' ? 'ソフトウェア計上' : '費用計上' }
+            ],
+            [
+                {
+                    label: '編集',
+                    type: 'warning',
+                    handler: (project) => this.editProject(project)
+                },
+                {
+                    label: '削除',
+                    type: 'danger',
+                    class: 'delete-btn',
+                    handler: (project) => this.deleteProject(project.project_id)
+                }
+            ]
+        );
+
+        container.innerHTML = '';
+        container.appendChild(table);
+    }
+
+    setupEventListeners() {
+        document.getElementById('addProjectBtn').addEventListener('click', () => {
+            this.openProjectModal();
+        });
+
+        document.getElementById('projectForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.saveProject();
+        });
+
+        // モーダル閉じるボタン
+        document.querySelector('.modal-close').addEventListener('click', () => {
+            this.closeProjectModal();
+        });
+
+        // モーダル外クリックで閉じる
+        document.getElementById('projectModal').addEventListener('click', (e) => {
+            if (e.target.id === 'projectModal') {
+                this.closeProjectModal();
+            }
+        });
+    }
+
+    openProjectModal(project = null) {
+        this.editingProject = project;
+        const modal = document.getElementById('projectModal');
+        const form = document.getElementById('projectForm');
+
+        if (project) {
+            document.getElementById('modalTitle').textContent = '案件編集';
+            document.getElementById('saveProjectBtn').textContent = '更新';
+            this.fillForm(project);
+        } else {
+            document.getElementById('modalTitle').textContent = '新規案件追加';
+            document.getElementById('saveProjectBtn').textContent = '追加';
+            form.reset();
+            document.getElementById('projectId').value = '';
+        }
+
+        modal.classList.remove('hidden');
+    }
+
+    closeProjectModal() {
+        document.getElementById('projectModal').classList.add('hidden');
+        this.editingProject = null;
+    }
+
+    fillForm(project) {
+        document.getElementById('projectId').value = project.project_id;
+        document.getElementById('projectName').value = project.project_name;
+        document.getElementById('startDate').value = project.start_date;
+        document.getElementById('endDate').value = project.end_date || '';
+        document.getElementById('budgetAmount').value = project.budget_amount;
+        document.getElementById('progressRate').value = project.progress_rate;
+        document.getElementById('responsiblePerson').value = project.responsible_person || '';
+        document.getElementById('relatedPersons').value = project.related_persons || '';
+        document.getElementById('accountingType').value = project.accounting_type;
+        document.getElementById('costCategory').value = project.cost_category;
+    }
+
+    async saveProject() {
+        try {
+            const formData = new FormData(document.getElementById('projectForm'));
+            const data = Object.fromEntries(formData.entries());
+
+            // 空文字列をnullに変換
+            Object.keys(data).forEach(key => {
+                if (data[key] === '') {
+                    data[key] = null;
+                }
+            });
+
+            let result;
+            if (this.editingProject) {
+                result = await projectManager.put(`/projects/${this.editingProject.project_id}`, data);
+            } else {
+                result = await projectManager.post('/projects', data);
+            }
+
+            if (result.success) {
+                showAlert(this.editingProject ? '案件を更新しました' : '案件を追加しました', 'success');
+                this.closeProjectModal();
+                await this.loadProjects();
+            }
+        } catch (error) {
+            console.error('Project save failed:', error);
+        }
+    }
+
+    editProject(project) {
+        this.openProjectModal(project);
+    }
+
+    async deleteProject(projectId) {
+        if (!confirm('この案件を削除しますか？\n関連するアサインや実績データも削除されます。')) {
+            return;
+        }
+
+        try {
+            const result = await projectManager.delete(`/projects/${projectId}`);
+
+            if (result.success) {
+                showAlert('案件を削除しました', 'success');
+                await this.loadProjects();
+            }
+        } catch (error) {
+            console.error('Project deletion failed:', error);
+        }
+    }
+}
+
+// モーダル操作のグローバル関数
+function closeProjectModal() {
+    document.getElementById('projectModal').classList.add('hidden');
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    window.loadData = () => {}; // 共通関数用のスタブ
+    new ProjectsManager();
+});
+</script>
+
+<style>
+/* モーダルスタイル */
+.modal {
+    display: block;
+    position: fixed;
+    z-index: 1000;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0,0,0,0.5);
+}
+
+.modal.hidden {
+    display: none;
+}
+
+.modal-content {
+    background-color: white;
+    margin: 5% auto;
+    padding: 0;
+    border-radius: 8px;
+    width: 80%;
+    max-width: 600px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    padding: 20px;
+    border-bottom: 1px solid #ddd;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.modal-header h3 {
+    margin: 0;
+    color: #2c3e50;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #999;
+}
+
+.modal-close:hover {
+    color: #333;
+}
+
+.modal-body {
+    padding: 20px;
+}
+
+.modal-footer {
+    padding: 20px;
+    border-top: 1px solid #ddd;
+    text-align: right;
+}
+</style>
+{% endblock %}

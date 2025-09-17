@@ -1,0 +1,434 @@
+{% extends "base.html" %}
+
+{% block title %}月次アサイン管理 - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">月次アサイン管理</h2>
+        <div class="month-selector">
+            <label for="monthSelect">対象年月：</label>
+            <select id="monthSelect" class="form-select">
+                <!-- 年月オプションがJavaScriptで生成されます -->
+            </select>
+            <button id="loadAssignmentsBtn" class="btn btn-primary">📋 読み込み</button>
+            <button id="addAssignmentBtn" class="btn btn-success">➕ アサイン追加</button>
+        </div>
+    </div>
+
+    <!-- アサイン一覧 -->
+    <div id="assignmentsList">
+        <p class="text-center">年月を選択して読み込みボタンを押してください</p>
+    </div>
+</div>
+
+<!-- アサイン追加・編集モーダル -->
+<div id="assignmentModal" class="modal hidden">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="modalTitle">アサイン追加</h3>
+            <button class="modal-close">&times;</button>
+        </div>
+        <div class="modal-body">
+            <form id="assignmentForm" class="form">
+                <input type="hidden" id="assignmentId" name="assignment_id">
+                <input type="hidden" id="yearMonth" name="year_month">
+
+                <div class="form-group">
+                    <label class="form-label" for="memberId">担当者 *</label>
+                    <select id="memberId" name="member_id" class="form-select" required>
+                        <option value="">選択してください</option>
+                        <!-- 担当者オプションがJavaScriptで生成されます -->
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="projectId">案件 *</label>
+                    <select id="projectId" name="project_id" class="form-select" required>
+                        <option value="">選択してください</option>
+                        <!-- 案件オプションがJavaScriptで生成されます -->
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="assignmentRatio">アサイン割合 (%) *</label>
+                    <input type="number" id="assignmentRatio" name="assignment_ratio" class="form-input" min="0" max="100" step="0.1" required>
+                    <small class="text-muted">例: 50（50%）、25.5（25.5%）</small>
+                </div>
+
+                <div class="form-group">
+                    <div class="alert alert-info">
+                        <strong>アサイン割合について</strong><br>
+                        ・担当者の稼働時間に対する割合を設定します<br>
+                        ・案件に紐づかない作業があるため、合計100%にならない場合があります<br>
+                        ・月次実績入力時の参考値として使用されます
+                    </div>
+                </div>
+            </form>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeAssignmentModal()">キャンセル</button>
+            <button type="submit" form="assignmentForm" class="btn btn-primary" id="saveAssignmentBtn">保存</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class AssignmentsManager {
+    constructor() {
+        this.assignments = [];
+        this.members = [];
+        this.projects = [];
+        this.editingAssignment = null;
+        this.currentMonth = null;
+        this.init();
+    }
+
+    async init() {
+        await this.loadMasterData();
+        this.setupEventListeners();
+        this.createMonthSelector();
+    }
+
+    async loadMasterData() {
+        try {
+            const [membersResult, projectsResult] = await Promise.all([
+                projectManager.get('/members'),
+                projectManager.get('/projects')
+            ]);
+
+            if (membersResult.success) {
+                this.members = membersResult.data;
+            }
+
+            if (projectsResult.success) {
+                this.projects = projectsResult.data;
+            }
+
+            this.populateSelects();
+        } catch (error) {
+            console.error('Master data loading failed:', error);
+        }
+    }
+
+    createMonthSelector() {
+        const monthSelect = document.getElementById('monthSelect');
+        const options = projectManager.generateMonthOptions();
+
+        options.forEach(option => {
+            const optionElement = document.createElement('option');
+            optionElement.value = option.value;
+            optionElement.textContent = option.label;
+            monthSelect.appendChild(optionElement);
+        });
+
+        // デフォルトで現在月を選択
+        monthSelect.value = projectManager.getCurrentMonth();
+        this.currentMonth = monthSelect.value;
+    }
+
+    populateSelects() {
+        const memberSelect = document.getElementById('memberId');
+        const projectSelect = document.getElementById('projectId');
+
+        // 担当者オプション
+        this.members.forEach(member => {
+            const option = document.createElement('option');
+            option.value = member.member_id;
+            option.textContent = `${member.member_name} (${member.job_type || '職種不明'})`;
+            memberSelect.appendChild(option);
+        });
+
+        // 案件オプション
+        this.projects.forEach(project => {
+            const option = document.createElement('option');
+            option.value = project.project_id;
+            option.textContent = project.project_name;
+            projectSelect.appendChild(option);
+        });
+    }
+
+    async loadAssignments() {
+        if (!this.currentMonth) return;
+
+        try {
+            showLoading(true);
+            const result = await projectManager.get(`/assignments?year_month=${this.currentMonth}`);
+
+            if (result.success) {
+                this.assignments = result.data;
+                this.renderAssignmentsList();
+            }
+        } catch (error) {
+            console.error('Assignments loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    renderAssignmentsList() {
+        const container = document.getElementById('assignmentsList');
+
+        if (this.assignments.length === 0) {
+            container.innerHTML = '<p class="text-center">この月のアサインデータがありません</p>';
+            return;
+        }
+
+        // 担当者別にグループ化
+        const groupedAssignments = this.groupByMember(this.assignments);
+
+        container.innerHTML = '';
+
+        Object.keys(groupedAssignments).forEach(memberName => {
+            const memberCard = document.createElement('div');
+            memberCard.className = 'card mb-20';
+
+            const assignments = groupedAssignments[memberName];
+            const totalRatio = assignments.reduce((sum, a) => sum + parseFloat(a.assignment_ratio || 0), 0);
+
+            memberCard.innerHTML = `
+                <div class="card-header">
+                    <h4>${memberName} (合計: ${formatNumber(totalRatio)}%)</h4>
+                </div>
+            `;
+
+            const table = projectManager.createTable(
+                assignments,
+                [
+                    { key: 'project_name', label: '案件' },
+                    { key: 'assignment_ratio', label: 'アサイン割合', format: (value) => `${formatNumber(value)}%` }
+                ],
+                [
+                    {
+                        label: '編集',
+                        type: 'warning',
+                        handler: (assignment) => this.editAssignment(assignment)
+                    },
+                    {
+                        label: '削除',
+                        type: 'danger',
+                        class: 'delete-btn',
+                        handler: (assignment) => this.deleteAssignment(assignment.assignment_id)
+                    }
+                ]
+            );
+
+            memberCard.appendChild(table);
+            container.appendChild(memberCard);
+        });
+    }
+
+    groupByMember(assignments) {
+        const grouped = {};
+        assignments.forEach(assignment => {
+            const memberName = assignment.member_name || '不明';
+            if (!grouped[memberName]) {
+                grouped[memberName] = [];
+            }
+            grouped[memberName].push(assignment);
+        });
+        return grouped;
+    }
+
+    setupEventListeners() {
+        document.getElementById('loadAssignmentsBtn').addEventListener('click', () => {
+            this.currentMonth = document.getElementById('monthSelect').value;
+            this.loadAssignments();
+        });
+
+        document.getElementById('addAssignmentBtn').addEventListener('click', () => {
+            this.currentMonth = document.getElementById('monthSelect').value;
+            this.openAssignmentModal();
+        });
+
+        document.getElementById('assignmentForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.saveAssignment();
+        });
+
+        // モーダル閉じるボタン
+        document.querySelector('.modal-close').addEventListener('click', () => {
+            this.closeAssignmentModal();
+        });
+
+        // モーダル外クリックで閉じる
+        document.getElementById('assignmentModal').addEventListener('click', (e) => {
+            if (e.target.id === 'assignmentModal') {
+                this.closeAssignmentModal();
+            }
+        });
+    }
+
+    openAssignmentModal(assignment = null) {
+        this.editingAssignment = assignment;
+        const modal = document.getElementById('assignmentModal');
+        const form = document.getElementById('assignmentForm');
+
+        if (assignment) {
+            document.getElementById('modalTitle').textContent = 'アサイン編集';
+            document.getElementById('saveAssignmentBtn').textContent = '更新';
+            this.fillForm(assignment);
+        } else {
+            document.getElementById('modalTitle').textContent = 'アサイン追加';
+            document.getElementById('saveAssignmentBtn').textContent = '追加';
+            form.reset();
+            document.getElementById('assignmentId').value = '';
+            document.getElementById('yearMonth').value = this.currentMonth;
+        }
+
+        modal.classList.remove('hidden');
+    }
+
+    closeAssignmentModal() {
+        document.getElementById('assignmentModal').classList.add('hidden');
+        this.editingAssignment = null;
+    }
+
+    fillForm(assignment) {
+        document.getElementById('assignmentId').value = assignment.assignment_id;
+        document.getElementById('yearMonth').value = assignment.year_month;
+        document.getElementById('memberId').value = assignment.member_id;
+        document.getElementById('projectId').value = assignment.project_id;
+        document.getElementById('assignmentRatio').value = assignment.assignment_ratio;
+    }
+
+    async saveAssignment() {
+        try {
+            const formData = new FormData(document.getElementById('assignmentForm'));
+            const data = Object.fromEntries(formData.entries());
+
+            let result;
+            if (this.editingAssignment) {
+                result = await projectManager.put(`/assignments/${this.editingAssignment.assignment_id}`, data);
+            } else {
+                result = await projectManager.post('/assignments', data);
+            }
+
+            if (result.success) {
+                showAlert(this.editingAssignment ? 'アサインを更新しました' : 'アサインを追加しました', 'success');
+                this.closeAssignmentModal();
+                await this.loadAssignments();
+            }
+        } catch (error) {
+            console.error('Assignment save failed:', error);
+        }
+    }
+
+    editAssignment(assignment) {
+        this.openAssignmentModal(assignment);
+    }
+
+    async deleteAssignment(assignmentId) {
+        if (!confirm('このアサインデータを削除しますか？')) {
+            return;
+        }
+
+        try {
+            const result = await projectManager.delete(`/assignments/${assignmentId}`);
+
+            if (result.success) {
+                showAlert('アサインを削除しました', 'success');
+                await this.loadAssignments();
+            }
+        } catch (error) {
+            console.error('Assignment deletion failed:', error);
+        }
+    }
+}
+
+// モーダル操作のグローバル関数
+function closeAssignmentModal() {
+    document.getElementById('assignmentModal').classList.add('hidden');
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    window.loadData = () => {}; // 共通関数用のスタブ
+    new AssignmentsManager();
+});
+</script>
+
+<style>
+/* プロジェクト管理画面と同じモーダルスタイルを継承 */
+.modal {
+    display: block;
+    position: fixed;
+    z-index: 1000;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0,0,0,0.5);
+}
+
+.modal.hidden {
+    display: none;
+}
+
+.modal-content {
+    background-color: white;
+    margin: 5% auto;
+    padding: 0;
+    border-radius: 8px;
+    width: 80%;
+    max-width: 600px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    padding: 20px;
+    border-bottom: 1px solid #ddd;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.modal-header h3 {
+    margin: 0;
+    color: #2c3e50;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #999;
+}
+
+.modal-close:hover {
+    color: #333;
+}
+
+.modal-body {
+    padding: 20px;
+}
+
+.modal-footer {
+    padding: 20px;
+    border-top: 1px solid #ddd;
+    text-align: right;
+}
+
+.month-selector {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    margin: 0;
+    padding: 0;
+    background: none;
+}
+
+.text-muted {
+    color: #6c757d;
+    font-size: 0.9em;
+}
+
+.mb-20 {
+    margin-bottom: 20px;
+}
+</style>
+{% endblock %}

@@ -1,0 +1,294 @@
+{% extends "base.html" %}
+
+{% block title %}レポート - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">レポート</h2>
+    </div>
+
+    <!-- レポート選択 -->
+    <div class="row">
+        <div class="col-6">
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">月次レポート</h3>
+                </div>
+                <div class="month-selector">
+                    <label for="monthSelect">対象年月：</label>
+                    <select id="monthSelect" class="form-select">
+                        <!-- 年月オプションがJavaScriptで生成されます -->
+                    </select>
+                    <button id="loadMonthlyReportBtn" class="btn btn-primary">📊 表示</button>
+                </div>
+            </div>
+        </div>
+        <div class="col-6">
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">案件詳細レポート</h3>
+                </div>
+                <div class="form-group">
+                    <label for="projectSelect">案件：</label>
+                    <select id="projectSelect" class="form-select">
+                        <option value="">案件を選択してください</option>
+                        <!-- 案件オプションがJavaScriptで生成されます -->
+                    </select>
+                    <button id="loadProjectReportBtn" class="btn btn-primary mt-10">📋 表示</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- レポート表示エリア -->
+    <div id="reportArea" class="mt-20" style="display: none;">
+        <!-- レポート内容がここに表示されます -->
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class ReportsManager {
+    constructor() {
+        this.projects = [];
+        this.init();
+    }
+
+    async init() {
+        await this.loadMasterData();
+        this.setupEventListeners();
+        this.createMonthSelector();
+    }
+
+    async loadMasterData() {
+        try {
+            const projectsResult = await projectManager.get('/projects');
+
+            if (projectsResult.success) {
+                this.projects = projectsResult.data;
+                this.populateProjectSelect();
+            }
+        } catch (error) {
+            console.error('Master data loading failed:', error);
+        }
+    }
+
+    createMonthSelector() {
+        const monthSelect = document.getElementById('monthSelect');
+        const options = projectManager.generateMonthOptions();
+
+        options.forEach(option => {
+            const optionElement = document.createElement('option');
+            optionElement.value = option.value;
+            optionElement.textContent = option.label;
+            monthSelect.appendChild(optionElement);
+        });
+
+        // デフォルトで現在月を選択
+        monthSelect.value = projectManager.getCurrentMonth();
+    }
+
+    populateProjectSelect() {
+        const projectSelect = document.getElementById('projectSelect');
+
+        this.projects.forEach(project => {
+            const option = document.createElement('option');
+            option.value = project.project_id;
+            option.textContent = project.project_name;
+            projectSelect.appendChild(option);
+        });
+    }
+
+    setupEventListeners() {
+        document.getElementById('loadMonthlyReportBtn').addEventListener('click', () => {
+            const selectedMonth = document.getElementById('monthSelect').value;
+            this.loadMonthlyReport(selectedMonth);
+        });
+
+        document.getElementById('loadProjectReportBtn').addEventListener('click', () => {
+            const selectedProject = document.getElementById('projectSelect').value;
+            if (selectedProject) {
+                this.loadProjectReport(selectedProject);
+            } else {
+                showAlert('案件を選択してください', 'error');
+            }
+        });
+    }
+
+    async loadMonthlyReport(yearMonth) {
+        try {
+            showLoading(true);
+            const result = await projectManager.get(`/calculation/monthly-summary/${yearMonth}`);
+
+            if (result.success) {
+                this.renderMonthlyReport(result, yearMonth);
+            }
+        } catch (error) {
+            console.error('Monthly report loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    async loadProjectReport(projectId) {
+        try {
+            showLoading(true);
+            const result = await projectManager.get(`/calculation/project-summary/${projectId}`);
+
+            if (result.success) {
+                this.renderProjectReport(result);
+            }
+        } catch (error) {
+            console.error('Project report loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    renderMonthlyReport(data, yearMonth) {
+        const reportArea = document.getElementById('reportArea');
+        const [year, month] = yearMonth.split('-');
+
+        let html = `
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">${year}年${month}月 月次レポート</h3>
+                </div>
+
+                <!-- サマリー -->
+                <div class="stats-grid">
+                    <div class="stat-card">
+                        <div class="stat-number">${formatNumber(data.summary.project_count)}</div>
+                        <div class="stat-label">対象案件数</div>
+                    </div>
+                    <div class="stat-card success">
+                        <div class="stat-number">${formatCurrency(data.summary.total_budget)}</div>
+                        <div class="stat-label">総予算</div>
+                    </div>
+                    <div class="stat-card warning">
+                        <div class="stat-number">${formatCurrency(data.summary.total_actual)}</div>
+                        <div class="stat-label">総実績</div>
+                    </div>
+                    <div class="stat-card ${data.summary.total_variance >= 0 ? 'success' : 'danger'}">
+                        <div class="stat-number">${formatCurrency(data.summary.total_variance)}</div>
+                        <div class="stat-label">予実差異</div>
+                    </div>
+                </div>
+        `;
+
+        if (data.projects && data.projects.length > 0) {
+            const table = projectManager.createTable(
+                data.projects,
+                [
+                    { key: 'project_name', label: '案件名' },
+                    { key: 'budget_amount', label: '予算額', format: formatCurrency },
+                    { key: 'total_amount', label: '実績額', format: formatCurrency },
+                    { key: 'variance', label: '差異', format: (value) => {
+                        const formatted = formatCurrency(value);
+                        return value >= 0 ? `+${formatted}` : formatted;
+                    }},
+                    { key: 'total_hours', label: '総工数', format: (value) => `${formatNumber(value)}時間` },
+                    { key: 'member_count', label: '担当者数', format: (value) => `${formatNumber(value)}人` }
+                ]
+            );
+
+            html += `
+                <div class="mt-20">
+                    <h4>案件別詳細</h4>
+                    ${table.outerHTML}
+                </div>
+            `;
+        }
+
+        html += '</div>';
+
+        reportArea.innerHTML = html;
+        reportArea.style.display = 'block';
+    }
+
+    renderProjectReport(data) {
+        const reportArea = document.getElementById('reportArea');
+        const project = data.project;
+        const summary = data.summary;
+
+        let html = `
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">案件詳細レポート: ${project.project_name}</h3>
+                </div>
+
+                <!-- 案件基本情報 -->
+                <div class="row">
+                    <div class="col-6">
+                        <h4>基本情報</h4>
+                        <table class="table">
+                            <tr><th>開始日</th><td>${formatDate(project.start_date)}</td></tr>
+                            <tr><th>終了予定日</th><td>${formatDate(project.end_date)}</td></tr>
+                            <tr><th>予算額</th><td>${formatCurrency(project.budget_amount)}</td></tr>
+                            <tr><th>実績額</th><td>${formatCurrency(project.actual_amount)}</td></tr>
+                            <tr><th>進捗率</th><td>${formatNumber(project.progress_rate)}%</td></tr>
+                            <tr><th>責任者</th><td>${project.responsible_person || '-'}</td></tr>
+                            <tr><th>計上区分</th><td>${project.accounting_type === 'software' ? 'ソフトウェア計上' : '費用計上'}</td></tr>
+                            <tr><th>費用分類</th><td>${project.cost_category === 'sales' ? '販管費' : '原価'}</td></tr>
+                        </table>
+                    </div>
+                    <div class="col-6">
+                        <h4>実績サマリー</h4>
+                        <div class="stats-grid">
+                            <div class="stat-card">
+                                <div class="stat-number">${formatNumber(summary.total_hours || 0)}</div>
+                                <div class="stat-label">総工数</div>
+                            </div>
+                            <div class="stat-card success">
+                                <div class="stat-number">${formatCurrency(summary.total_amount || 0)}</div>
+                                <div class="stat-label">総実績額</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+        `;
+
+        // 月別詳細がある場合
+        if (summary.monthly_details && summary.monthly_details.length > 0) {
+            const table = projectManager.createTable(
+                summary.monthly_details,
+                [
+                    { key: 'year_month', label: '年月', format: (value) => {
+                        const [year, month] = value.split('-');
+                        return `${year}年${month}月`;
+                    }},
+                    { key: 'total_hours', label: '工数', format: (value) => `${formatNumber(value)}時間` },
+                    { key: 'total_amount', label: '実績額', format: formatCurrency },
+                    { key: 'member_count', label: '担当者数', format: (value) => `${formatNumber(value)}人` }
+                ]
+            );
+
+            html += `
+                <div class="mt-20">
+                    <h4>月別実績推移</h4>
+                    ${table.outerHTML}
+                </div>
+            `;
+        }
+
+        html += '</div>';
+
+        reportArea.innerHTML = html;
+        reportArea.style.display = 'block';
+    }
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    new ReportsManager();
+});
+</script>
+
+<style>
+.mt-10 {
+    margin-top: 10px;
+}
+</style>
+{% endblock %}

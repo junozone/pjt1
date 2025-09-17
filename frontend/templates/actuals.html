@@ -1,0 +1,465 @@
+{% extends "base.html" %}
+
+{% block title %}実績工数入力 - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">実績工数入力</h2>
+        <div class="month-selector">
+            <label for="monthSelect">対象年月：</label>
+            <select id="monthSelect" class="form-select">
+                <!-- 年月オプションがJavaScriptで生成されます -->
+            </select>
+            <button id="loadActualsBtn" class="btn btn-primary">📈 読み込み</button>
+            <button id="addActualBtn" class="btn btn-success">➕ 実績追加</button>
+        </div>
+    </div>
+
+    <!-- 月次実績サマリー -->
+    <div id="monthlySummary" class="card mt-20" style="display: none;">
+        <div class="card-header">
+            <h3 class="card-title">月次サマリー</h3>
+        </div>
+        <div class="stats-grid" id="summaryStats">
+            <!-- サマリー統計がここに表示されます -->
+        </div>
+    </div>
+
+    <!-- 実績工数一覧 -->
+    <div id="actualsList">
+        <p class="text-center">年月を選択して読み込みボタンを押してください</p>
+    </div>
+</div>
+
+<!-- 実績工数追加・編集モーダル -->
+<div id="actualModal" class="modal hidden">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3 id="modalTitle">実績工数追加</h3>
+            <button class="modal-close">&times;</button>
+        </div>
+        <div class="modal-body">
+            <form id="actualForm" class="form">
+                <input type="hidden" id="actualId" name="actual_id">
+                <input type="hidden" id="yearMonth" name="year_month">
+
+                <div class="form-group">
+                    <label class="form-label" for="memberId">担当者 *</label>
+                    <select id="memberId" name="member_id" class="form-select" required>
+                        <option value="">選択してください</option>
+                        <!-- 担当者オプションがJavaScriptで生成されます -->
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="projectId">案件 *</label>
+                    <select id="projectId" name="project_id" class="form-select" required>
+                        <option value="">選択してください</option>
+                        <!-- 案件オプションがJavaScriptで生成されます -->
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="actualHours">実績工数（時間） *</label>
+                    <input type="number" id="actualHours" name="actual_hours" class="form-input" step="0.1" required>
+                    <small class="text-muted">例: 8.0（8時間）、4.5（4時間30分）</small>
+                </div>
+
+                <div class="form-group">
+                    <div class="alert alert-info">
+                        <strong>実績額について</strong><br>
+                        実績額は「実績工数 × 担当者単価」で自動計算されます。
+                    </div>
+                </div>
+            </form>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeActualModal()">キャンセル</button>
+            <button type="submit" form="actualForm" class="btn btn-primary" id="saveActualBtn">保存</button>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class ActualsManager {
+    constructor() {
+        this.actuals = [];
+        this.members = [];
+        this.projects = [];
+        this.editingActual = null;
+        this.currentMonth = null;
+        this.init();
+    }
+
+    async init() {
+        await this.loadMasterData();
+        this.setupEventListeners();
+        this.createMonthSelector();
+    }
+
+    async loadMasterData() {
+        try {
+            const [membersResult, projectsResult] = await Promise.all([
+                projectManager.get('/members'),
+                projectManager.get('/projects')
+            ]);
+
+            if (membersResult.success) {
+                this.members = membersResult.data;
+            }
+
+            if (projectsResult.success) {
+                this.projects = projectsResult.data;
+            }
+
+            this.populateSelects();
+        } catch (error) {
+            console.error('Master data loading failed:', error);
+        }
+    }
+
+    createMonthSelector() {
+        const monthSelect = document.getElementById('monthSelect');
+        const options = projectManager.generateMonthOptions();
+
+        options.forEach(option => {
+            const optionElement = document.createElement('option');
+            optionElement.value = option.value;
+            optionElement.textContent = option.label;
+            monthSelect.appendChild(optionElement);
+        });
+
+        // デフォルトで現在月を選択
+        monthSelect.value = projectManager.getCurrentMonth();
+        this.currentMonth = monthSelect.value;
+    }
+
+    populateSelects() {
+        const memberSelect = document.getElementById('memberId');
+        const projectSelect = document.getElementById('projectId');
+
+        // 担当者オプション
+        this.members.forEach(member => {
+            const option = document.createElement('option');
+            option.value = member.member_id;
+            option.textContent = `${member.member_name} (${member.job_type || '職種不明'})`;
+            memberSelect.appendChild(option);
+        });
+
+        // 案件オプション
+        this.projects.forEach(project => {
+            const option = document.createElement('option');
+            option.value = project.project_id;
+            option.textContent = project.project_name;
+            projectSelect.appendChild(option);
+        });
+    }
+
+    async loadActuals() {
+        if (!this.currentMonth) return;
+
+        try {
+            showLoading(true);
+            const [actualsResult, summaryResult] = await Promise.all([
+                projectManager.get(`/actuals?year_month=${this.currentMonth}`),
+                projectManager.get(`/calculation/monthly-summary/${this.currentMonth}`)
+            ]);
+
+            if (actualsResult.success) {
+                this.actuals = actualsResult.data;
+                this.renderActualsList();
+            }
+
+            if (summaryResult.success) {
+                this.renderMonthlySummary(summaryResult);
+            }
+        } catch (error) {
+            console.error('Actuals loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    renderActualsList() {
+        const container = document.getElementById('actualsList');
+
+        if (this.actuals.length === 0) {
+            container.innerHTML = '<p class="text-center">この月の実績工数データがありません</p>';
+            return;
+        }
+
+        const table = projectManager.createTable(
+            this.actuals,
+            [
+                { key: 'member_name', label: '担当者' },
+                { key: 'project_name', label: '案件' },
+                { key: 'actual_hours', label: '実績工数', format: (value) => `${formatNumber(value)}時間` },
+                { key: 'actual_amount', label: '実績額', format: formatCurrency }
+            ],
+            [
+                {
+                    label: '編集',
+                    type: 'warning',
+                    handler: (actual) => this.editActual(actual)
+                },
+                {
+                    label: '削除',
+                    type: 'danger',
+                    class: 'delete-btn',
+                    handler: (actual) => this.deleteActual(actual.actual_id)
+                }
+            ]
+        );
+
+        container.innerHTML = '';
+        container.appendChild(table);
+    }
+
+    renderMonthlySummary(summaryResult) {
+        const summaryContainer = document.getElementById('monthlySummary');
+        const statsContainer = document.getElementById('summaryStats');
+
+        if (!summaryResult.success || !summaryResult.projects) {
+            summaryContainer.style.display = 'none';
+            return;
+        }
+
+        const summary = summaryResult.summary;
+
+        statsContainer.innerHTML = `
+            <div class="stat-card">
+                <div class="stat-number">${formatNumber(summary.project_count)}</div>
+                <div class="stat-label">関連案件数</div>
+            </div>
+            <div class="stat-card success">
+                <div class="stat-number">${formatCurrency(summary.total_budget)}</div>
+                <div class="stat-label">総予算</div>
+            </div>
+            <div class="stat-card warning">
+                <div class="stat-number">${formatCurrency(summary.total_actual)}</div>
+                <div class="stat-label">総実績</div>
+            </div>
+            <div class="stat-card ${summary.total_variance >= 0 ? 'success' : 'danger'}">
+                <div class="stat-number">${formatCurrency(summary.total_variance)}</div>
+                <div class="stat-label">予実差異</div>
+            </div>
+        `;
+
+        summaryContainer.style.display = 'block';
+    }
+
+    setupEventListeners() {
+        document.getElementById('loadActualsBtn').addEventListener('click', () => {
+            this.currentMonth = document.getElementById('monthSelect').value;
+            this.loadActuals();
+        });
+
+        document.getElementById('addActualBtn').addEventListener('click', () => {
+            this.currentMonth = document.getElementById('monthSelect').value;
+            this.openActualModal();
+        });
+
+        document.getElementById('actualForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.saveActual();
+        });
+
+        // モーダル閉じるボタン
+        document.querySelector('.modal-close').addEventListener('click', () => {
+            this.closeActualModal();
+        });
+
+        // モーダル外クリックで閉じる
+        document.getElementById('actualModal').addEventListener('click', (e) => {
+            if (e.target.id === 'actualModal') {
+                this.closeActualModal();
+            }
+        });
+    }
+
+    openActualModal(actual = null) {
+        this.editingActual = actual;
+        const modal = document.getElementById('actualModal');
+        const form = document.getElementById('actualForm');
+
+        if (actual) {
+            document.getElementById('modalTitle').textContent = '実績工数編集';
+            document.getElementById('saveActualBtn').textContent = '更新';
+            this.fillForm(actual);
+        } else {
+            document.getElementById('modalTitle').textContent = '実績工数追加';
+            document.getElementById('saveActualBtn').textContent = '追加';
+            form.reset();
+            document.getElementById('actualId').value = '';
+            document.getElementById('yearMonth').value = this.currentMonth;
+        }
+
+        modal.classList.remove('hidden');
+    }
+
+    closeActualModal() {
+        document.getElementById('actualModal').classList.add('hidden');
+        this.editingActual = null;
+    }
+
+    fillForm(actual) {
+        document.getElementById('actualId').value = actual.actual_id;
+        document.getElementById('yearMonth').value = actual.year_month;
+        document.getElementById('memberId').value = actual.member_id;
+        document.getElementById('projectId').value = actual.project_id;
+        document.getElementById('actualHours').value = actual.actual_hours;
+    }
+
+    async saveActual() {
+        try {
+            const formData = new FormData(document.getElementById('actualForm'));
+            const data = Object.fromEntries(formData.entries());
+
+            let result;
+            if (this.editingActual) {
+                result = await projectManager.put(`/actuals/${this.editingActual.actual_id}`, data);
+            } else {
+                result = await projectManager.post('/actuals', data);
+            }
+
+            if (result.success) {
+                showAlert(this.editingActual ? '実績工数を更新しました' : '実績工数を追加しました', 'success');
+                this.closeActualModal();
+                await this.loadActuals();
+
+                // 実績額を再計算
+                await this.calculateActuals();
+            }
+        } catch (error) {
+            console.error('Actual save failed:', error);
+        }
+    }
+
+    editActual(actual) {
+        this.openActualModal(actual);
+    }
+
+    async deleteActual(actualId) {
+        if (!confirm('この実績工数データを削除しますか？')) {
+            return;
+        }
+
+        try {
+            const result = await projectManager.delete(`/actuals/${actualId}`);
+
+            if (result.success) {
+                showAlert('実績工数を削除しました', 'success');
+                await this.loadActuals();
+
+                // 実績額を再計算
+                await this.calculateActuals();
+            }
+        } catch (error) {
+            console.error('Actual deletion failed:', error);
+        }
+    }
+
+    async calculateActuals() {
+        try {
+            await projectManager.post('/calculation/calculate-actuals', {
+                year_month: this.currentMonth
+            });
+        } catch (error) {
+            console.error('Actual calculation failed:', error);
+        }
+    }
+}
+
+// モーダル操作のグローバル関数
+function closeActualModal() {
+    document.getElementById('actualModal').classList.add('hidden');
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    window.loadData = () => {}; // 共通関数用のスタブ
+    new ActualsManager();
+});
+</script>
+
+<style>
+/* プロジェクト管理画面と同じモーダルスタイルを継承 */
+.modal {
+    display: block;
+    position: fixed;
+    z-index: 1000;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0,0,0,0.5);
+}
+
+.modal.hidden {
+    display: none;
+}
+
+.modal-content {
+    background-color: white;
+    margin: 5% auto;
+    padding: 0;
+    border-radius: 8px;
+    width: 80%;
+    max-width: 600px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    padding: 20px;
+    border-bottom: 1px solid #ddd;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.modal-header h3 {
+    margin: 0;
+    color: #2c3e50;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #999;
+}
+
+.modal-close:hover {
+    color: #333;
+}
+
+.modal-body {
+    padding: 20px;
+}
+
+.modal-footer {
+    padding: 20px;
+    border-top: 1px solid #ddd;
+    text-align: right;
+}
+
+.month-selector {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    margin: 0;
+    padding: 0;
+    background: none;
+}
+
+.text-muted {
+    color: #6c757d;
+    font-size: 0.9em;
+}
+</style>
+{% endblock %}

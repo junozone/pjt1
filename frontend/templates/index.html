@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+
+{% block title %}ダッシュボード - プロジェクト管理ツール{% endblock %}
+
+{% block content %}
+<div class="card">
+    <div class="card-header">
+        <h2 class="card-title">ダッシュボード</h2>
+    </div>
+
+    <!-- 統計サマリー -->
+    <div class="stats-grid" id="statsGrid">
+        <div class="stat-card" id="totalProjectsCard">
+            <div class="stat-number" id="totalProjects">-</div>
+            <div class="stat-label">総案件数</div>
+        </div>
+        <div class="stat-card success" id="totalMembersCard">
+            <div class="stat-number" id="totalMembers">-</div>
+            <div class="stat-label">総担当者数</div>
+        </div>
+        <div class="stat-card warning" id="totalBudgetCard">
+            <div class="stat-number" id="totalBudget">-</div>
+            <div class="stat-label">総予算額</div>
+        </div>
+        <div class="stat-card" id="totalActualCard">
+            <div class="stat-number" id="totalActual">-</div>
+            <div class="stat-label">総実績額</div>
+        </div>
+    </div>
+
+    <!-- 月次トレンド -->
+    <div class="card mt-20">
+        <div class="card-header">
+            <h3 class="card-title">月次実績推移</h3>
+        </div>
+        <div id="monthlyTrend">
+            <!-- 月次データがここに表示されます -->
+        </div>
+    </div>
+
+    <!-- クイックアクション -->
+    <div class="row">
+        <div class="col-6">
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">クイックアクション</h3>
+                </div>
+                <div class="text-center">
+                    <a href="/projects" class="btn btn-primary">📋 案件を追加</a>
+                    <a href="/members" class="btn btn-success">👥 担当者を追加</a>
+                    <a href="/actuals" class="btn btn-warning">📊 実績を入力</a>
+                </div>
+            </div>
+        </div>
+        <div class="col-6">
+            <div class="card">
+                <div class="card-header">
+                    <h3 class="card-title">実績計算</h3>
+                </div>
+                <div class="text-center">
+                    <button id="calculateBtn" class="btn btn-primary">💰 実績額を再計算</button>
+                    <div class="alert alert-info" style="margin-top: var(--ab-spacing-16); text-align: left;">
+                        <small>月次実績データから各案件の実績額を自動計算して更新します。工数入力後に実行してください。</small>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+class Dashboard {
+    constructor() {
+        this.init();
+    }
+
+    async init() {
+        await this.loadDashboardData();
+        this.setupEventListeners();
+    }
+
+    async loadDashboardData() {
+        try {
+            showLoading(true);
+            const result = await projectManager.get('/calculation/dashboard');
+
+            if (result.success) {
+                this.updateStats(result.dashboard);
+                this.updateMonthlyTrend(result.dashboard.monthly_trends);
+            }
+        } catch (error) {
+            console.error('Dashboard data loading failed:', error);
+        } finally {
+            showLoading(false);
+        }
+    }
+
+    updateStats(data) {
+        document.getElementById('totalProjects').textContent = formatNumber(data.total_projects);
+        document.getElementById('totalMembers').textContent = formatNumber(data.total_members);
+        document.getElementById('totalBudget').textContent = formatCurrency(data.total_budget);
+        document.getElementById('totalActual').textContent = formatCurrency(data.total_actual);
+
+        // 予実差異に応じて色を変更
+        const varianceCard = document.getElementById('totalActualCard');
+        if (data.total_variance < 0) {
+            varianceCard.className = 'stat-card danger';
+        } else if (data.total_variance > data.total_budget * 0.1) {
+            varianceCard.className = 'stat-card success';
+        } else {
+            varianceCard.className = 'stat-card';
+        }
+    }
+
+    updateMonthlyTrend(trends) {
+        const container = document.getElementById('monthlyTrend');
+
+        if (!trends || trends.length === 0) {
+            container.innerHTML = '<p class="text-center">月次データがありません</p>';
+            return;
+        }
+
+        const table = projectManager.createTable(
+            trends,
+            [
+                { key: 'year_month', label: '年月', format: (value) => {
+                    const [year, month] = value.split('-');
+                    return `${year}年${month}月`;
+                }},
+                { key: 'total_amount', label: '実績額', format: formatCurrency }
+            ]
+        );
+
+        container.innerHTML = '';
+        container.appendChild(table);
+    }
+
+    setupEventListeners() {
+        document.getElementById('calculateBtn').addEventListener('click', async () => {
+            if (!confirm('全案件の実績額を再計算しますか？')) return;
+
+            try {
+                showLoading(true);
+                const result = await projectManager.post('/calculation/calculate-actuals', {});
+
+                if (result.success) {
+                    showAlert('実績額の計算が完了しました', 'success');
+                    await this.loadDashboardData(); // データを再読み込み
+                }
+            } catch (error) {
+                console.error('Calculation failed:', error);
+            } finally {
+                showLoading(false);
+            }
+        });
+    }
+}
+
+// ページ読み込み時に初期化
+document.addEventListener('DOMContentLoaded', () => {
+    new Dashboard();
+});
+</script>
+{% endblock %}
